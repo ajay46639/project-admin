@@ -21,6 +21,7 @@ import {
   SearchIcon,
   ShieldIcon,
   SparklesIcon,
+  TrashIcon,
   UndoIcon,
   UnlockIcon,
   UploadCloudIcon,
@@ -181,6 +182,11 @@ export default function AdminDashboard() {
   const [newLocked, setNewLocked] = useState(true);
   const [addingApp, setAddingApp] = useState(false);
   const [addError, setAddError] = useState('');
+
+  const [deleteTarget, setDeleteTarget] = useState<{ app: AppConfig; isNew: boolean } | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [deletingApp, setDeletingApp] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastIdRef = useRef(0);
@@ -445,14 +451,18 @@ export default function AdminDashboard() {
         }
       }
       if (e.key === 'Escape') {
-        if (addModalOpen) setAddModalOpen(false);
+        if (deleteTarget && !deletingApp) {
+          setDeleteTarget(null);
+          setDeleteConfirmInput('');
+          setDeleteError('');
+        } else if (addModalOpen) setAddModalOpen(false);
         else if (editingId) setEditingId(null);
         else if (confirmFetchOpen) setConfirmFetchOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [authenticated, dirtyCount, applyingAll, handleApplyAll, addModalOpen, editingId, confirmFetchOpen]);
+  }, [authenticated, dirtyCount, applyingAll, handleApplyAll, addModalOpen, editingId, confirmFetchOpen, deleteTarget, deletingApp]);
 
   function stageDraft(appId: string, patch: AppDraft) {
     const serverApp = serverMap.get(appId);
@@ -697,6 +707,86 @@ export default function AdminDashboard() {
     pushToast(`Added ${res.saved.display_name} to vault.`, 'success');
   }
 
+  function openDeleteModal(app: AppConfig, isNew: boolean) {
+    setDeleteTarget({ app, isNew });
+    setDeleteConfirmInput('');
+    setDeleteError('');
+  }
+
+  function closeDeleteModal() {
+    if (deletingApp) return;
+    setDeleteTarget(null);
+    setDeleteConfirmInput('');
+    setDeleteError('');
+  }
+
+  async function handleConfirmDelete(e: React.FormEvent) {
+    e.preventDefault();
+    if (!deleteTarget) return;
+
+    const { app, isNew } = deleteTarget;
+    if (!isNew && deleteConfirmInput.trim().toLowerCase() !== app.app_id.toLowerCase()) {
+      setDeleteError(`Please type "${app.app_id}" to confirm deletion.`);
+      return;
+    }
+
+    if (isNew) {
+      setPendingNewApps((prev) => prev.filter((a) => a.app_id !== app.app_id));
+      setDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[app.app_id];
+        return copy;
+      });
+      setRevealedIds((prev) => {
+        const copy = { ...prev };
+        delete copy[app.app_id];
+        return copy;
+      });
+      if (editingId === app.app_id) setEditingId(null);
+      setDeleteTarget(null);
+      setDeleteConfirmInput('');
+      setDeleteError('');
+      pushToast(`Removed unsaved app ${app.display_name}.`, 'info');
+      return;
+    }
+
+    setDeletingApp(true);
+    setDeleteError('');
+    try {
+      const res = await fetch(`/api/admin/apps?app_id=${encodeURIComponent(app.app_id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${password}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setDeleteError(data?.error || `Failed to delete ${app.app_id}.`);
+        return;
+      }
+
+      setApps((prev) => prev.filter((a) => a.app_id !== app.app_id));
+      setDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[app.app_id];
+        return copy;
+      });
+      setRevealedIds((prev) => {
+        const copy = { ...prev };
+        delete copy[app.app_id];
+        return copy;
+      });
+      if (editingId === app.app_id) setEditingId(null);
+      setLastFetchedAt(new Date());
+      setDeleteTarget(null);
+      setDeleteConfirmInput('');
+      setDeleteError('');
+      pushToast(`Deleted ${app.display_name}.`, 'success');
+    } catch {
+      setDeleteError('Network error while deleting project.');
+    } finally {
+      setDeletingApp(false);
+    }
+  }
+
   function handleLockVault() {
     setAuthenticated(false);
     setPassword('');
@@ -710,6 +800,9 @@ export default function AdminDashboard() {
     setFilter('all');
     setAuthError('');
     setConfirmFetchOpen(false);
+    setDeleteTarget(null);
+    setDeleteConfirmInput('');
+    setDeleteError('');
   }
 
   // ------------------------------------------------------------------
@@ -1410,11 +1503,21 @@ export default function AdminDashboard() {
                         <button
                           type="button"
                           onClick={() => startEdit(app)}
-                          className="text-[11px] text-zinc-500 hover:text-zinc-200 transition"
+                          className="text-[11px] text-zinc-500 hover:text-zinc-200 transition mr-1"
                         >
                           Rotate PIN →
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => openDeleteModal(app, isNew)}
+                        disabled={isSaving}
+                        title={isNew ? 'Remove unsaved project' : `Delete ${app.display_name}`}
+                        aria-label={`Delete ${app.display_name}`}
+                        className="p-1.5 rounded-lg border border-transparent text-zinc-500 hover:text-rose-300 hover:border-rose-500/35 hover:bg-rose-500/10 transition disabled:opacity-50"
+                      >
+                        <TrashIcon width={13} height={13} />
+                      </button>
                     </div>
                   </div>
                 </article>
@@ -1642,6 +1745,16 @@ export default function AdminDashboard() {
                               <PencilIcon width={12} height={12} />
                               Edit PIN
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => openDeleteModal(app, isNew)}
+                              disabled={isSaving}
+                              title={isNew ? 'Remove unsaved project' : `Delete ${app.display_name}`}
+                              aria-label={`Delete ${app.display_name}`}
+                              className="p-1.5 rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-rose-300 hover:border-rose-500/35 hover:bg-rose-500/10 transition disabled:opacity-50"
+                            >
+                              <TrashIcon width={13} height={13} />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1838,6 +1951,131 @@ export default function AdminDashboard() {
                     <UploadCloudIcon width={14} height={14} />
                   )}
                   Add & Upload App
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={closeDeleteModal}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-rose-500/35 bg-zinc-900 p-6 shadow-2xl space-y-5 animate-modal-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="h-10 w-10 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 flex items-center justify-center shrink-0">
+                  <TrashIcon width={18} height={18} />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-zinc-50">
+                    {deleteTarget.isNew ? 'Remove Pending Project?' : 'Delete Project?'}
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {deleteTarget.app.display_name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deletingApp}
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
+              >
+                <XIcon width={16} height={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDelete} className="space-y-4">
+              <div className="rounded-xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs text-rose-200/90 leading-relaxed space-y-1.5">
+                {deleteTarget.isNew ? (
+                  <p>
+                    This will remove the unsaved draft for{' '}
+                    <code className="font-mono font-semibold text-rose-100">{deleteTarget.app.app_id}</code>{' '}
+                    from your staging list. Nothing has been uploaded to the server yet.
+                  </p>
+                ) : (
+                  <>
+                    <p>
+                      This will permanently delete{' '}
+                      <code className="font-mono font-semibold text-rose-100">{deleteTarget.app.app_id}</code>{' '}
+                      and its access PIN from the database.
+                    </p>
+                    <p className="text-rose-300/80">
+                      Any live app checking this ID will fail closed (stay locked) until re-registered.
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {!deleteTarget.isNew && (
+                <div className="space-y-1.5">
+                  <label htmlFor="delete-confirm-id" className="text-xs font-medium text-zinc-300">
+                    Type{' '}
+                    <code className="rounded bg-zinc-950 border border-zinc-800 px-1.5 py-0.5 font-mono text-rose-300">
+                      {deleteTarget.app.app_id}
+                    </code>{' '}
+                    to confirm
+                  </label>
+                  <input
+                    id="delete-confirm-id"
+                    type="text"
+                    autoFocus
+                    autoComplete="off"
+                    placeholder={deleteTarget.app.app_id}
+                    value={deleteConfirmInput}
+                    onChange={(e) => {
+                      setDeleteConfirmInput(e.target.value);
+                      if (deleteError) setDeleteError('');
+                    }}
+                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20"
+                  />
+                </div>
+              )}
+
+              {deleteError && (
+                <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  <AlertCircleIcon width={14} height={14} className="shrink-0" />
+                  <span>{deleteError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={closeDeleteModal}
+                  disabled={deletingApp}
+                  className="rounded-xl border border-zinc-700 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 transition disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    deletingApp ||
+                    (!deleteTarget.isNew &&
+                      deleteConfirmInput.trim().toLowerCase() !== deleteTarget.app.app_id.toLowerCase())
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:bg-zinc-800 disabled:text-zinc-500 px-4 py-2 text-xs font-semibold text-white transition"
+                >
+                  {deletingApp ? (
+                    <>
+                      <RefreshIcon width={14} height={14} className="animate-spin" />
+                      Deleting...
+                    </>
+                  ) : (
+                    <>
+                      <TrashIcon width={14} height={14} />
+                      {deleteTarget.isNew ? 'Remove Draft' : 'Delete Project'}
+                    </>
+                  )}
                 </button>
               </div>
             </form>

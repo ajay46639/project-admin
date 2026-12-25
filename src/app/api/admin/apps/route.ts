@@ -53,3 +53,40 @@ export async function POST(req: NextRequest) {
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ app: data });
 }
+
+export async function DELETE(req: NextRequest) {
+  if (!isAuthorized(req)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  let appId = req.nextUrl.searchParams.get('app_id')?.trim() || '';
+  if (!appId) {
+    try {
+      const body = await req.json();
+      if (body && typeof body.app_id === 'string') {
+        appId = body.app_id.trim();
+      }
+    } catch {
+      // No JSON body provided
+    }
+  }
+
+  const cleanId = appId.toLowerCase();
+  if (!cleanId) {
+    return NextResponse.json({ error: 'app_id is required' }, { status: 400 });
+  }
+
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from('app_security_config')
+    .delete()
+    .eq('app_id', cleanId)
+    .select('app_id');
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!data || data.length === 0) {
+    return NextResponse.json({ error: `App "${cleanId}" not found` }, { status: 404 });
+  }
+
+  return NextResponse.json({ deleted: true, app_id: cleanId });
+}
